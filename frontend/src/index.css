@@ -1,0 +1,63 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root { color-scheme: dark; }
+html, body, #root { min-height: 100%; }
+body {
+  @apply bg-ink-950 text-slate-200 font-sans antialiased;
+  background-image:
+    radial-gradient(1200px 600px at 10% -10%, rgba(99,102,241,.14), transparent 60%),
+    radial-gradient(900px 500px at 100% 0%, rgba(34,211,238,.08), transparent 60%),
+    radial-gradient(800px 600px at 50% 120%, rgba(139,92,246,.10), transparent 60%);
+  background-attachment: fixed;
+}
+::selection { background: rgba(99,102,241,.45); }
+* { scrollbar-width: thin; scrollbar-color: rgba(148,163,184,.25) transparent; }
+*::-webkit-scrollbar { width: 8px; height: 8px; }
+*::-webkit-scrollbar-thumb { background: rgba(148,163,184,.22); border-radius: 8px; }
+
+@layer components {
+  .glass {
+    @apply rounded-2xl border border-white/[0.07] bg-white/[0.035] backdrop-blur-xl;
+    box-shadow: inset 0 1px 0 0 rgba(255,255,255,.04), 0 20px 50px -30px rgba(0,0,0,.8);
+  }
+  .glass-strong { @apply rounded-2xl border border-white/10 bg-ink-850/80 backdrop-blur-2xl; }
+  .gradient-text { @apply bg-gradient-to-r from-indigo-300 via-violet-300 to-cyan-300 bg-clip-text text-transparent; }
+  .btn {
+    @apply inline-flex items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-sm font-semibold transition-all duration-200 disabled:cursor-not-allowed disabled:opacity-50 active:scale-[.98];
+  }
+  .btn-primary {
+    @apply btn bg-gradient-to-r from-indigo-500 via-violet-500 to-cyan-500 text-white shadow-glow hover:brightness-110;
+    background-size: 200% 200%;
+  }
+  .btn-ghost { @apply btn border border-white/10 bg-white/[0.04] text-slate-200 hover:bg-white/[0.08] hover:border-white/20; }
+  .btn-danger { @apply btn bg-red-500/90 text-white hover:bg-red-500 shadow-glow-red; }
+  .btn-success { @apply btn bg-emerald-500/90 text-white hover:bg-emerald-500; }
+  .input {
+    @apply w-full rounded-xl border border-white/10 bg-ink-900/70 px-3.5 py-2.5 text-sm text-slate-100 placeholder-slate-500 outline-none transition focus:border-indigo-400/60 focus:ring-4 focus:ring-indigo-500/15;
+  }
+  .label { @apply mb-1.5 block text-xs font-medium uppercase tracking-wider text-slate-400; }
+  .chip { @apply inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-semibold; }
+  .table-head { @apply px-4 py-3 text-left text-[11px] font-semibold uppercase tracking-wider text-slate-500; }
+  .table-cell { @apply px-4 py-3 text-sm; }
+}
+
+/* Leaflet dark polish */
+.map-tiles-dark { filter: invert(100%) hue-rotate(180deg) brightness(0.95) contrast(0.85) saturate(0.6); }
+.leaflet-container { background: #070a18 !important; font-family: Inter, sans-serif; border-radius: inherit; }
+.leaflet-popup-content-wrapper, .leaflet-popup-tip {
+  background: rgba(14,19,41,.96) !important; color: #e2e8f0 !important;
+  border: 1px solid rgba(255,255,255,.08); box-shadow: 0 20px 40px -10px rgba(0,0,0,.6) !important;
+}
+.leaflet-popup-content { margin: 12px 14px !important; }
+.leaflet-control-zoom a { background: rgba(14,19,41,.9) !important; color: #cbd5e1 !important; border-color: rgba(255,255,255,.08) !important; }
+.leaflet-control-attribution { background: rgba(4,5,13,.6) !important; color: #64748b !important; }
+.leaflet-control-attribution a { color: #818cf8 !important; }
+
+/* 3D card */
+.perspective { perspective: 1400px; }
+.preserve-3d { transform-style: preserve-3d; }
+.backface-hidden { backface-visibility: hidden; -webkit-backface-visibility: hidden; }
+
+input[type="range"] { accent-color: #8b5cf6; }
