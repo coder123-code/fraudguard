@@ -1,4 +1,6 @@
 # Render Blueprint: New > Blueprint > pick this repo. Secrets marked sync:false are prompted for.
+# The demo uses SQLite on Render's temporary disk: AUTO_SEED refills the demo data whenever the
+# service starts (deploys, and waking from free-tier sleep), so each session starts clean.
 services:
   - type: web
     name: novabank-fraudguard-api
@@ -12,8 +14,8 @@ services:
       - key: PYTHON_VERSION
         value: 3.12.6
       - key: DATABASE_URL
-        sync: false
-      - key: DB_SSL
+        value: sqlite:////tmp/fraudguard.db
+      - key: AUTO_SEED
         value: "true"
       - key: SECRET_KEY
         generateValue: true

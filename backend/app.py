@@ -65,6 +65,14 @@ app = create_app()
 if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO)
     import os
+    if os.getenv("AUTO_SEED", "").strip().lower() in ("1", "true", "yes"):
+        # Free hosts (Render) wipe the disk on every restart; repopulate an empty SQLite DB.
+        from sqlalchemy import inspect
+        from models import User
+        with app.app_context():
+            if not (inspect(db.engine).has_table(User.__tablename__) and User.query.first()):
+                from seed import seed_database
+                seed_database()
     port = int(os.getenv("PORT", "5000"))  # Render (and similar hosts) inject PORT
     print(f"NovaBank FraudGuard API on http://localhost:{port}")
     socketio.run(app, host="0.0.0.0", port=port, debug=False, allow_unsafe_werkzeug=True)

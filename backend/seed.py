@@ -9,7 +9,6 @@ from decimal import Decimal
 
 from faker import Faker
 
-from app import create_app
 from auth import ADMIN_EMAIL, ALEX_EMAIL
 from extensions import db
 from fraud.rules import DEFAULT_THRESHOLDS, RULE_META, severity_for
@@ -241,117 +240,124 @@ def flagged_txn(user, account, card, when, pattern):
     return t, score
 
 
+def seed_database():
+    """Drop, recreate and populate all tables. Requires an active app context."""
+    print("Dropping and recreating tables...")
+    db.drop_all()
+    db.create_all()
+    make_rules()
+
+    # Admin (analyst) account
+    admin = User(name="Fraud Ops Admin", email=ADMIN_EMAIL, role="admin",
+                 home_city=ALEX_CITY, home_country="IN", home_lat=12.8698,
+                 home_lng=80.2187, avatar_color="#f43f5e")
+    db.session.add(admin)
+
+    # Alex Carter - the demo customer
+    alex, a_chk, a_sav, a_card = make_customer(
+        "Alex Carter", ALEX_EMAIL, ALEX_CITY, role="user", color="#6366f1",
+        checking=8420.55, savings=24310.00, card_last4=4821, network="visa")
+    a_card.expiry = "09/29"
+    mac = add_device(alex, "alex-macbook-pro", "73.162.88.14", "MacBook Pro - Chrome", 400)
+    add_device(alex, "alex-iphone-15", "73.162.88.14", "iPhone 15 - NovaBank app", 300)
+    payees = [
+        Payee(user_id=alex.id, name="Priya Raman (Landlord)", account_number_masked="****3390",
+              bank_name="Coromandel Co-op Bank", created_at=NOW - timedelta(days=420)),
+        Payee(user_id=alex.id, name="Jordan Lee", account_number_masked="****1187",
+              bank_name="Harbor National", created_at=NOW - timedelta(days=150)),
+        Payee(user_id=alex.id, name="OMR Fitness Studio", account_number_masked="****5521",
+              bank_name="Pacific Commerce Bank", created_at=NOW - timedelta(days=75)),
+        Payee(user_id=alex.id, name="Riley Brooks", account_number_masked="****9042",
+              bank_name="Summit Federal", created_at=NOW - timedelta(hours=3)),
+    ]
+    db.session.add_all(payees)
+    db.session.flush()
+    history(alex, a_chk, a_card, ALEX_CITY, 60, (2, 4), mac)
+    monthly_transfers(alex, a_chk, [(payees[0], 2400.00, "Rent"),
+                                    (payees[2], 89.00, "Membership")], ALEX_CITY)
+    db.session.add(TravelNotice(user_id=alex.id, country="JP",
+                                start_date=date.today() + timedelta(days=21),
+                                end_date=date.today() + timedelta(days=35)))
+
+    # 15 other customers around the world
+    customers = [(alex, a_chk, a_card)]
+    for i, city in enumerate(OTHER_CITIES):
+        fake = Faker(CITIES[city][4])
+        name = fake.name()
+        email = f"customer{i + 1}@novabank.demo"
+        u, chk, sav, card = make_customer(name, email, city)
+        dev = add_device(u, f"dev-{u.id}-{random.randint(1000, 9999)}",
+                         f"{random.randint(23, 223)}.{random.randint(0, 255)}.{random.randint(0, 255)}.{random.randint(1, 254)}",
+                         random.choice(["Android - NovaBank app", "iPhone - NovaBank app",
+                                        "Windows - Edge", "MacBook - Safari"]), 200)
+        db.session.add(Payee(user_id=u.id, name=Faker(CITIES[city][4]).name(),
+                             account_number_masked=f"****{random.randint(1000, 9999)}",
+                             bank_name="Partner Bank", created_at=NOW - timedelta(days=90)))
+        history(u, chk, card, city, random.randint(30, 60), (1, 3), dev, latest_gap_hours=1)
+        customers.append((u, chk, card))
+    db.session.flush()
+
+    # ~25 historical flagged transactions with alerts in mixed statuses
+    statuses = (["open"] * 8 + ["investigating"] * 5 + ["confirmed_fraud"] * 7 +
+                ["confirmed_legit"] * 5)
+    random.shuffle(statuses)
+    alex_hits = 0
+    for idx, status in enumerate(statuses):
+        if alex_hits < 3 and idx % 6 == 0:
+            u, acct, card = customers[0]
+            alex_hits += 1
+            status = "confirmed_legit" if alex_hits == 1 else ("confirmed_fraud" if alex_hits == 2 else status)
+        else:
+            u, acct, card = random.choice(customers[1:])
+        hours_back = random.choice([random.uniform(2, 23), random.uniform(24, 24 * 30)])
+        when = NOW - timedelta(hours=hours_back)
+        pattern = random.choice(FRAUD_PATTERNS)
+        t, score = flagged_txn(u, acct, card, when, pattern)
+        response = None
+        if status == "confirmed_fraud":
+            response = random.choice(["not_me", None])
+        elif status == "confirmed_legit":
+            response = random.choice(["was_me", None])
+        a = Alert(transaction_id=t.id, user_id=u.id, severity=severity_for(score),
+                  status=status, user_response=response,
+                  assigned_to="admin" if status in ("investigating", "confirmed_fraud", "confirmed_legit") and random.random() < 0.8 else None,
+                  notes={"investigating": "Contacted customer, awaiting callback.",
+                         "confirmed_fraud": "Customer confirmed card compromised. Card reissued.",
+                         "confirmed_legit": "Customer travelling / verified purchase."}.get(status),
+                  created_at=when, updated_at=when + timedelta(hours=random.uniform(0.2, 6)))
+        db.session.add(a)
+        db.session.add(AuditLog(actor="engine", action="FRAUD_ALERT", target=f"txn:{t.id}",
+                                details=f"score={score} decision={t.decision}", created_at=when))
+        if status != "open":
+            db.session.add(AuditLog(actor="admin", action="ALERT_UPDATED", target=f"alert:{idx + 1}",
+                                    details=f"status={status}", created_at=a.updated_at))
+
+    # Blacklist
+    db.session.add_all([
+        Blacklist(type="merchant", value="QuickCash Crypto Ltd", reason="Known mule crypto off-ramp"),
+        Blacklist(type="merchant", value="GiftCardz Unlimited", reason="Gift card laundering ring"),
+        Blacklist(type="merchant", value="Offshore Wire Co", reason="Unlicensed money transmitter"),
+        Blacklist(type="ip", value="45.155.205.233", reason="Botnet C2 node"),
+        Blacklist(type="ip", value="194.26.29.102", reason="Credential stuffing source"),
+    ])
+    db.session.add(AuditLog(actor="system", action="SEED", target="database",
+                            details="Demo data generated", created_at=NOW))
+    db.session.commit()
+
+    print(f"Seeded {User.query.count()} users, {Transaction.query.count()} transactions, "
+          f"{Alert.query.count()} alerts, {FraudRule.query.count()} rules.")
+    print("\nDemo credentials")
+    print("  Customer: alex / alex123   (Alex Carter, Chennai)")
+    print("  Admin:    admin / admin123 (Fraud analyst console)")
+    print("  OTP code for step-up verification: 123456")
+
+
+
 def main():
+    from app import create_app  # imported here so app.py can import this module
     app = create_app()
     with app.app_context():
-        print("Dropping and recreating tables...")
-        db.drop_all()
-        db.create_all()
-        make_rules()
-
-        # Admin (analyst) account
-        admin = User(name="Fraud Ops Admin", email=ADMIN_EMAIL, role="admin",
-                     home_city=ALEX_CITY, home_country="IN", home_lat=12.8698,
-                     home_lng=80.2187, avatar_color="#f43f5e")
-        db.session.add(admin)
-
-        # Alex Carter - the demo customer
-        alex, a_chk, a_sav, a_card = make_customer(
-            "Alex Carter", ALEX_EMAIL, ALEX_CITY, role="user", color="#6366f1",
-            checking=8420.55, savings=24310.00, card_last4=4821, network="visa")
-        a_card.expiry = "09/29"
-        mac = add_device(alex, "alex-macbook-pro", "73.162.88.14", "MacBook Pro - Chrome", 400)
-        add_device(alex, "alex-iphone-15", "73.162.88.14", "iPhone 15 - NovaBank app", 300)
-        payees = [
-            Payee(user_id=alex.id, name="Priya Raman (Landlord)", account_number_masked="****3390",
-                  bank_name="Coromandel Co-op Bank", created_at=NOW - timedelta(days=420)),
-            Payee(user_id=alex.id, name="Jordan Lee", account_number_masked="****1187",
-                  bank_name="Harbor National", created_at=NOW - timedelta(days=150)),
-            Payee(user_id=alex.id, name="OMR Fitness Studio", account_number_masked="****5521",
-                  bank_name="Pacific Commerce Bank", created_at=NOW - timedelta(days=75)),
-            Payee(user_id=alex.id, name="Riley Brooks", account_number_masked="****9042",
-                  bank_name="Summit Federal", created_at=NOW - timedelta(hours=3)),
-        ]
-        db.session.add_all(payees)
-        db.session.flush()
-        history(alex, a_chk, a_card, ALEX_CITY, 60, (2, 4), mac)
-        monthly_transfers(alex, a_chk, [(payees[0], 2400.00, "Rent"),
-                                        (payees[2], 89.00, "Membership")], ALEX_CITY)
-        db.session.add(TravelNotice(user_id=alex.id, country="JP",
-                                    start_date=date.today() + timedelta(days=21),
-                                    end_date=date.today() + timedelta(days=35)))
-
-        # 15 other customers around the world
-        customers = [(alex, a_chk, a_card)]
-        for i, city in enumerate(OTHER_CITIES):
-            fake = Faker(CITIES[city][4])
-            name = fake.name()
-            email = f"customer{i + 1}@novabank.demo"
-            u, chk, sav, card = make_customer(name, email, city)
-            dev = add_device(u, f"dev-{u.id}-{random.randint(1000, 9999)}",
-                             f"{random.randint(23, 223)}.{random.randint(0, 255)}.{random.randint(0, 255)}.{random.randint(1, 254)}",
-                             random.choice(["Android - NovaBank app", "iPhone - NovaBank app",
-                                            "Windows - Edge", "MacBook - Safari"]), 200)
-            db.session.add(Payee(user_id=u.id, name=Faker(CITIES[city][4]).name(),
-                                 account_number_masked=f"****{random.randint(1000, 9999)}",
-                                 bank_name="Partner Bank", created_at=NOW - timedelta(days=90)))
-            history(u, chk, card, city, random.randint(30, 60), (1, 3), dev, latest_gap_hours=1)
-            customers.append((u, chk, card))
-        db.session.flush()
-
-        # ~25 historical flagged transactions with alerts in mixed statuses
-        statuses = (["open"] * 8 + ["investigating"] * 5 + ["confirmed_fraud"] * 7 +
-                    ["confirmed_legit"] * 5)
-        random.shuffle(statuses)
-        alex_hits = 0
-        for idx, status in enumerate(statuses):
-            if alex_hits < 3 and idx % 6 == 0:
-                u, acct, card = customers[0]
-                alex_hits += 1
-                status = "confirmed_legit" if alex_hits == 1 else ("confirmed_fraud" if alex_hits == 2 else status)
-            else:
-                u, acct, card = random.choice(customers[1:])
-            hours_back = random.choice([random.uniform(2, 23), random.uniform(24, 24 * 30)])
-            when = NOW - timedelta(hours=hours_back)
-            pattern = random.choice(FRAUD_PATTERNS)
-            t, score = flagged_txn(u, acct, card, when, pattern)
-            response = None
-            if status == "confirmed_fraud":
-                response = random.choice(["not_me", None])
-            elif status == "confirmed_legit":
-                response = random.choice(["was_me", None])
-            a = Alert(transaction_id=t.id, user_id=u.id, severity=severity_for(score),
-                      status=status, user_response=response,
-                      assigned_to="admin" if status in ("investigating", "confirmed_fraud", "confirmed_legit") and random.random() < 0.8 else None,
-                      notes={"investigating": "Contacted customer, awaiting callback.",
-                             "confirmed_fraud": "Customer confirmed card compromised. Card reissued.",
-                             "confirmed_legit": "Customer travelling / verified purchase."}.get(status),
-                      created_at=when, updated_at=when + timedelta(hours=random.uniform(0.2, 6)))
-            db.session.add(a)
-            db.session.add(AuditLog(actor="engine", action="FRAUD_ALERT", target=f"txn:{t.id}",
-                                    details=f"score={score} decision={t.decision}", created_at=when))
-            if status != "open":
-                db.session.add(AuditLog(actor="admin", action="ALERT_UPDATED", target=f"alert:{idx + 1}",
-                                        details=f"status={status}", created_at=a.updated_at))
-
-        # Blacklist
-        db.session.add_all([
-            Blacklist(type="merchant", value="QuickCash Crypto Ltd", reason="Known mule crypto off-ramp"),
-            Blacklist(type="merchant", value="GiftCardz Unlimited", reason="Gift card laundering ring"),
-            Blacklist(type="merchant", value="Offshore Wire Co", reason="Unlicensed money transmitter"),
-            Blacklist(type="ip", value="45.155.205.233", reason="Botnet C2 node"),
-            Blacklist(type="ip", value="194.26.29.102", reason="Credential stuffing source"),
-        ])
-        db.session.add(AuditLog(actor="system", action="SEED", target="database",
-                                details="Demo data generated", created_at=NOW))
-        db.session.commit()
-
-        print(f"Seeded {User.query.count()} users, {Transaction.query.count()} transactions, "
-              f"{Alert.query.count()} alerts, {FraudRule.query.count()} rules.")
-        print("\nDemo credentials")
-        print("  Customer: alex / alex123   (Alex Carter, Chennai)")
-        print("  Admin:    admin / admin123 (Fraud analyst console)")
-        print("  OTP code for step-up verification: 123456")
+        seed_database()
 
 
 if __name__ == "__main__":
